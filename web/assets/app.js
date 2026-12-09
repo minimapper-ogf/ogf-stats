@@ -9,6 +9,13 @@ OGF.ago=function(iso){var m=Math.round((Date.now()-Date.parse(iso))/60000);if(is
 OGF.userLink=function(uid,name){return uid&&uid!=='unknown'?'<a class="ulink" href="/users/'+encodeURIComponent(uid)+'.html">'+OGF.esc(name)+'</a>':OGF.esc(name)};
 OGF.seg=function(el,cb){el.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;el.querySelectorAll('button').forEach(function(x){x.classList.toggle('on',x===b)});cb(b.dataset.v)})};
 OGF.bar=function(v,max){return'<div class="bar">'+OGF.num(v)+'<i style="width:'+(max?Math.max(2,100*v/max):0)+'%"></i></div>'};
+OGF.changesetIdChart=function(id,entries){
+  var points=entries.map(function(d){return [Date.parse(d.timestamp),Number(d.changeset_id)]})
+    .filter(function(p){return Number.isFinite(p[0])&&Number.isFinite(p[1])&&p[1]>0});
+  var ids=points.map(function(p){return p[1]}),lower=Math.min.apply(null,ids),upper=Math.max.apply(null,ids);
+  var padding=Math.max(1,Math.ceil((upper-lower)*.1)),bounds=points.length?{min:Math.max(0,lower-padding),max:upper+padding}:{};
+  return Highcharts.chart(id,{chart:{type:'areaspline',zoomType:'x'},xAxis:{type:'datetime',crosshair:true},yAxis:Object.assign({title:{text:'ID'},allowDecimals:false,startOnTick:false,endOnTick:false},bounds),legend:{enabled:false},plotOptions:{areaspline:{threshold:null,fillOpacity:.12,marker:{enabled:points.length===1}}},series:[{name:'Latest ID',data:points}]});
+};
 
 // table with sortable columns: opt={columns:[{key,label,num,render,sort}],rows,sort:{key,dir}}
 OGF.table=function(host,opt){

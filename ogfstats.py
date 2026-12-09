@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from generate_user_pages import atomic_write
 HERE = Path(__file__).resolve().parent
 WEB_DIR = HERE / "web"
 OGF_CHANGESETS_URL = "https://opengeofiction.net/api/0.6/changesets"
-VERSION = "7.0"
+VERSION = "7.1"
 TARGET_DIR = Path("/var/www/ogfstats")
 CACHE_DIR = TARGET_DIR / "user_cache"
 USERS_DIR = TARGET_DIR / "users"
@@ -27,6 +28,7 @@ HISTORY_POINTS = 24 * 400  # hourly points kept for the rolling mapper series
 HOURLY_POINTS = 720
 
 VERSION_HISTORY = [
+    {"v": "7.1", "date": "2026-12-09", "note": "Added leaderboard history, a rolling 30-day leaderboard, user map heatmaps, and territory owners. Improved leaderboard layouts and changeset ID chart scaling."},
     {"v": "7.0", "date": "2026-10-09", "note": "Site redesign with shared theme, light/dark toggle and better search. User pages now update automatically every hour. Rolling daily/weekly/monthly mapper counts no longer reset at the start of each month."},
     {"v": "6.0", "date": "2026-06-16", "note": "Individual user data :)"},
     {"v": "5.1", "date": "2026-06-15", "note": "Added automatic system dark/light theme support across the entire site."},
@@ -178,27 +180,170 @@ def downsample(points, keep=24 * 14):
     return list(by_day.values()) + recent
 
 
-def write_public_stats(data):
-    """Slim file for the website (data.json also contains the big internal state)."""
+MAPPER_SERIES = ("daily_mapper_counts", "weekly_mapper_counts", "monthly_mapper_counts")
+CHART_SERIES = ("hourly", "daily", *MAPPER_SERIES)
+MONTH_KEY = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+
+
+def public_stats(data):
     hl = data.get("hourly_leaderboards", [])
-    out = {
+    return {
         "last_month_update": data.get("last_month_update", ""),
         "hourly": data.get("hourly", []), "daily": data.get("daily", []),
         "monthly_leaderboard": data.get("monthly_leaderboard", []),
+        "rolling_monthly_leaderboard": data.get("rolling_monthly_leaderboard"),
         "daily_leaderboard": data.get("daily_leaderboard", []),
         "hourly_leaderboards": hl[-1:],
-        "daily_mapper_counts": downsample(data.get("daily_mapper_counts", [])),
-        "weekly_mapper_counts": downsample(data.get("weekly_mapper_counts", [])),
-        "monthly_mapper_counts": downsample(data.get("monthly_mapper_counts", [])),
     }
+
+
+def write_public_stats(data):
+    """Slim file for the website (data.json also contains the big internal state)."""
+    out = public_stats(data)
+    out.update({k: downsample(data.get(k, [])) for k in MAPPER_SERIES})
     atomic_write(TARGET_DIR / "stats.json", json.dumps(out, separators=(",", ":")))
+
+
+def entry_time(entry):
+    return entry.get("ts") or entry.get("created_at") or ""
+
+
+def point_time(point):
+    return point.get("timestamp") or point.get("date") or ""
+
+
+def month_points(points, month):
+    return [p for p in points if point_time(p)[:7] == month]
+
+
+def archive_previous_month(data, current_month, new_entries):
+    month = (data.get("last_month_update") or "")[:7]
+    if not MONTH_KEY.fullmatch(month) or month >= current_month:
+        return
+    path = TARGET_DIR / "monthly_archives" / f"{month}.json"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        snapshot = public_stats(data)
+        snapshot.update({k: month_points(data.get(k, []), month) for k in CHART_SERIES})
+        snapshot["monthly_leaderboard"] = data.get("monthly_leaderboard")
+        late = [e for e in new_entries if entry_time(e).startswith(month)]
+        if late and snapshot["monthly_leaderboard"] is not None:
+            totals = {(u["user"], str(u["uid"])): u.copy() for u in snapshot["monthly_leaderboard"]}
+            for u in tally_users(late):
+                total = totals.setdefault((u["user"], str(u["uid"])), {**u, "count": 0, "objects": 0})
+                total["count"] += u["count"]
+                total["objects"] += u["objects"]
+            snapshot["monthly_leaderboard"] = list(totals.values())
+        atomic_write(path, json.dumps(snapshot, separators=(",", ":")))
+
+
+def history_entries(data):
+    yield from data.get("monthly_store") or []
+    paths = sorted(CACHE_DIR.glob("*.json")) + sorted(USERS_DIR.glob("*.json"))
+    for path in paths:
+        if path.name == "index.json":
+            continue
+        try:
+            entries = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"Skipping history source {path.name}: {e}")
+            continue
+        if isinstance(entries, list):
+            yield from entries
+
+
+def publish_month_history(data, current_month):
+    """Use saved snapshots first, and recover older months from retained charts and changesets."""
+    directory = TARGET_DIR / "monthly_history"
+    directory.mkdir(parents=True, exist_ok=True)
+    previous = {p.stem: p for p in directory.glob("????-??.json")}
+    archives = {}
+    for path in (TARGET_DIR / "monthly_archives").glob("????-??.json"):
+        try:
+            archive = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(archive, dict):
+                archives[path.stem] = archive
+        except (OSError, ValueError) as e:
+            print(f"Skipping monthly archive {path.name}: {e}")
+
+    by_month = {}
+    seen = set()
+    for entry in history_entries(data):
+        if not isinstance(entry, dict) or entry.get("id") is None or "user" not in entry or "uid" not in entry:
+            continue
+        stamp = entry_time(entry)
+        month = stamp[:7]
+        if len(stamp) < 10 or not MONTH_KEY.fullmatch(month) or month >= current_month:
+            continue
+        cid = str(entry["id"])
+        if cid in seen:
+            continue
+        seen.add(cid)
+        by_month.setdefault(month, []).append(entry)
+
+    charts = {}
+    for key in CHART_SERIES:
+        for point in data.get(key, []):
+            month = point_time(point)[:7]
+            if month and month < current_month:
+                charts.setdefault(month, {}).setdefault(key, []).append(point)
+
+    months = sorted({*archives, *charts, *by_month, *previous}, reverse=True)
+    months = [m for m in months if MONTH_KEY.fullmatch(m) and m < current_month]
+    for month in months:
+        archive = archives.get(month, {})
+        saved = {}
+        if month in previous:
+            try:
+                published = json.loads(previous[month].read_text(encoding="utf-8"))
+                if isinstance(published, dict):
+                    saved = published
+            except (OSError, ValueError) as e:
+                print(f"Skipping published history {month}: {e}")
+        snapshot = {}
+        for key in CHART_SERIES:
+            recorded = charts.get(month, {}).get(key, []) + month_points(archive.get(key) or [], month)
+            prior = saved.get(key, [])
+            if key == "daily" and saved.get("daily_reconstructed"):
+                if recorded:
+                    prior = []
+                else:
+                    snapshot["daily_reconstructed"] = True
+            points = {point_time(p): p for p in prior + recorded}
+            snapshot[key] = [points[t] for t in sorted(points)]
+        for key in ("last_month_update", "hourly_leaderboards", "daily_leaderboard",
+                    "monthly_leaderboard", "rolling_monthly_leaderboard"):
+            snapshot[key] = archive.get(key) if archive.get(key) is not None else saved.get(key)
+        entries = by_month.get(month, [])
+        if snapshot["monthly_leaderboard"] is None and entries:
+            snapshot["monthly_leaderboard"] = tally_users(entries)
+            snapshot["reconstructed"] = True
+        elif archive.get("monthly_leaderboard") is None and saved.get("reconstructed"):
+            snapshot["reconstructed"] = True
+        if not snapshot["daily"] and not snapshot["hourly"] and entries:
+            days = {}
+            for entry in entries:
+                stamp = entry_time(entry)[:10] + "T00:00:00Z"
+                day = days.setdefault(stamp, {"timestamp": stamp, "changeset_id": 0, "change": 0})
+                day["change"] += 1
+                if str(entry["id"]).isdigit():
+                    day["changeset_id"] = max(day["changeset_id"], int(entry["id"]))
+            snapshot["daily"] = [days[stamp] for stamp in sorted(days)]
+            snapshot["daily_reconstructed"] = True
+        atomic_write(directory / f"{month}.json", json.dumps(snapshot, separators=(",", ":")))
+    atomic_write(directory / "index.json", json.dumps(months))
 
 
 def run_update(data_file, now):
     """Fetch new changesets, update data.json / user files. Returns {uid: username} of changed users."""
     data = get_initial_data()
+    stored_data = {}
     if data_file.exists():
-        data.update(json.loads(data_file.read_text(encoding="utf-8")))  # raises on corrupt file: never overwrite it
+        stored_data = json.loads(data_file.read_text(encoding="utf-8"))  # raises on corrupt file: never overwrite it
+        data.update(stored_data)
+
+    this_month = now.strftime("%Y-%m")
+    previous_month = (data.get("last_month_update") or "")[:7]
 
     raw_entries = fetch_recent_changesets()
     seen_list = list(data.get("seen_ids", []))
@@ -209,6 +354,9 @@ def run_update(data_file, now):
             continue
         seen.add(e["id"]); seen_list.append(e["id"]); new_entries.append(e)
     data["seen_ids"] = seen_list[-5000:]
+    if previous_month and previous_month < this_month:
+        archive_previous_month(stored_data, this_month, new_entries)
+        publish_month_history({**data, "monthly_store": (data.get("monthly_store") or []) + new_entries}, this_month)
 
     bucket_ts = now.replace(minute=0, second=0, microsecond=0)
     ts_str = iso(bucket_ts)
@@ -247,15 +395,15 @@ def run_update(data_file, now):
     store = dedupe(store + new_entries)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     keep_from = iso(min(month_start, now - timedelta(days=ROLLING_DAYS)))
-    store = [e for e in store if (e.get("ts") or "") >= keep_from]
+    store = [e for e in store if entry_time(e) >= keep_from]
     data["monthly_store"] = store
 
-    this_month = now.strftime("%Y-%m")
     t24, t7, t30 = (iso(now - timedelta(days=d)) for d in (1, 7, 30))
-    today_list = tally_users([e for e in store if (e.get("ts") or "") >= t24])
-    week_list = tally_users([e for e in store if (e.get("ts") or "") >= t7])
-    roll30 = tally_users([e for e in store if (e.get("ts") or "") >= t30])
-    full_month = tally_users([e for e in store if (e.get("ts") or "").startswith(this_month)])
+    as_of = iso(now)
+    today_list = tally_users([e for e in store if t24 <= entry_time(e) <= as_of])
+    week_list = tally_users([e for e in store if t7 <= entry_time(e) <= as_of])
+    roll30 = tally_users([e for e in store if t30 <= entry_time(e) <= as_of])
+    full_month = tally_users([e for e in store if entry_time(e).startswith(this_month) and entry_time(e) <= as_of])
 
     for key, lst in (("daily_mapper_counts", today_list), ("weekly_mapper_counts", week_list), ("monthly_mapper_counts", roll30)):
         data.setdefault(key, []).append({"date": ts_str, "count": len(lst)})
@@ -267,6 +415,7 @@ def run_update(data_file, now):
         u["d_today"] = today_map.get(u["uid"], 0)
         u["d_week"] = week_map.get(u["uid"], 0)
     data["monthly_leaderboard"] = full_month   # calendar month, by design
+    data["rolling_monthly_leaderboard"] = roll30
     data["daily_leaderboard"] = today_list
 
     data.setdefault("hourly_leaderboards", []).append({"timestamp": ts_str, "leaderboard": tally_users(new_entries)})
@@ -334,6 +483,7 @@ def update_user_pages(changed):
 
 def startup_maintenance(data_file):
     """Automatic one-time jobs after an upgrade (no manual steps needed)."""
+    data = get_initial_data()
     if data_file.exists():
         data = json.loads(data_file.read_text(encoding="utf-8"))
         if not data.get("rolling_rebuilt"):
@@ -342,6 +492,8 @@ def startup_maintenance(data_file):
             atomic_write(data_file, json.dumps(data, indent=2))
             print(f"Rebuilt {n} rolling-count points from cache.")
         write_public_stats(data)
+    current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+    publish_month_history(data, current_month)
     if USERS_DIR.exists() and not generate_user_pages.pages_current(USERS_DIR, VERSION):
         print("Regenerating all user pages for this version...")
         n = generate_user_pages.generate_pages(USERS_DIR, VERSION)

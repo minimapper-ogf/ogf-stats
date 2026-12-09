@@ -4,6 +4,7 @@ ogfstats.py calls this automatically; you can still run it by hand:
     python generate_user_pages.py --uid 123  # one user
 """
 import argparse, html, json, os, re
+from math import log1p
 from pathlib import Path
 
 TEMPLATE_PATH = Path(__file__).resolve().parent / "web" / "user_template.html"
@@ -24,7 +25,7 @@ def norm_editor(s):
 
 def build_user_data(uid, lst):
     lst = sorted(lst, key=lambda x: x.get("created_at") or "")
-    days, hours, editors, sources, seen_pts, pts = {}, [0] * 24, {}, {}, set(), []
+    days, hours, editors, sources, point_counts = {}, [0] * 24, {}, {}, {}
     total_objs = 0
     for e in lst:
         ts = e.get("created_at") or ""
@@ -46,15 +47,16 @@ def build_user_data(uid, lst):
         if src:
             sources[src] = sources.get(src, 0) + 1
     for e in reversed(lst):  # newest first, capped
-        if len(pts) >= 400:
-            break
         try:
             p = (round(float(e["lat"]), 3), round(float(e["lon"]), 3))
         except (KeyError, TypeError, ValueError):
             continue
-        if p not in seen_pts:
-            seen_pts.add(p)
-            pts.append(list(p))
+        if not (-90 <= p[0] <= 90 and -180 <= p[1] <= 180):
+            continue
+        if p in point_counts or len(point_counts) < 400:
+            point_counts[p] = point_counts.get(p, 0) + 1
+    max_weight = log1p(max(point_counts.values(), default=1))
+    heat_weights = [round(log1p(n) / max_weight, 3) for n in point_counts.values()]
     recent = [{"id": e.get("id"), "t": e.get("created_at"), "c": (e.get("comment") or "")[:200],
                "e": norm_editor(e.get("created_by")), "o": int(e.get("changes_count") or 0)}
               for e in reversed(lst[-15:])]
@@ -62,7 +64,7 @@ def build_user_data(uid, lst):
     return {"uid": uid, "user": lst[-1].get("user") or "", "first": lst[0].get("created_at") or "",
             "last": lst[-1].get("created_at") or "", "total_cs": len(lst), "total_objs": total_objs,
             "days": days, "hours": hours, "editors": editors, "sources": top_sources,
-            "recent": recent, "points": pts}
+            "recent": recent, "points": list(point_counts), "heat_weights": heat_weights}
 
 
 def render_page(data, version, template):

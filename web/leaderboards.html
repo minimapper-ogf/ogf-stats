@@ -6,26 +6,120 @@
 <script src="/assets/meta.js?v=__V__"></script>
 <script src="/assets/app.js?v=__V__"></script></head>
 <body data-page="leaderboards"><div class="wrap">
-<div class="page-head"><div><h1>Leaderboards</h1><p class="sub">Most active mappers by objects changed</p></div><span class="pill" id="updateTime">Loading…</span></div>
+<div class="page-head"><div><h1>Leaderboards</h1><p class="sub">Most active mappers by objects changed</p></div><span class="pill" id="updateTime" role="status">Loading…</span></div>
+<div class="leaderboard-controls">
+  <label>History <select id="history" disabled><option value="">Current</option></select></label>
+  <label>Monthly period <select id="monthlyMode" disabled aria-describedby="historyNote"><option value="calendar">Calendar month</option><option value="rolling">Rolling 30 days</option></select></label>
+  <p class="sub" id="historyNote" role="status" hidden></p>
+</div>
 <div class="podium" id="podium"></div>
-<section class="card" style="margin-bottom:18px"><div class="card-head"><h2>Monthly distribution</h2></div><div id="dist" class="chart"></div></section>
-<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))">
+<section class="card leaderboard-distribution"><div class="card-head"><h2 id="distTitle">Monthly distribution</h2></div><div id="dist" class="chart"></div></section>
+<div class="grid leaderboard-grid">
  <section class="card"><div class="card-head"><h2>Hourly</h2></div><div id="tHourly"></div></section>
  <section class="card"><div class="card-head"><h2>Daily (rolling 24h)</h2></div><div id="tDaily"></div></section>
- <section class="card"><div class="card-head"><h2>Monthly</h2></div><div id="tMonthly"></div></section>
-</div></div>
+ <section class="card"><div class="card-head"><h2 id="monthlyTitle">Monthly</h2></div><div id="tMonthly"></div></section>
+</div>
+<div class="grid" id="historyCharts" hidden>
+ <section class="card" id="historyIDCard"><div class="card-head"><h2 id="historyIDTitle">Latest changeset ID</h2></div><div id="historyID" class="chart"></div></section>
+ <section class="card" id="historyActivityCard"><div class="card-head"><h2 id="activityTitle">Activity volume</h2></div><div id="historyActivity" class="chart"></div></section>
+ <section class="card span" id="historyMappersCard"><div class="card-head"><h2>Unique mappers (rolling 24h / 7d / 30d)</h2></div><div id="historyMappers" class="chart"></div></section>
+</div>
+</div>
 <script>
+var historySelect=document.getElementById('history'),modeSelect=document.getElementById('monthlyMode');
+var updateTime=document.getElementById('updateTime'),note=document.getElementById('historyNote');
+var live,viewed,request=0,historyAvailable=false,preference='calendar';
+try{if(localStorage.getItem('ogf-monthly-leaderboard')==='rolling')preference='rolling'}catch(e){}
+var monthFormat=new Intl.DateTimeFormat('en',{month:'long',year:'numeric',timeZone:'UTC'});
+function monthName(month){return monthFormat.format(new Date(month+'-01T00:00:00Z'))}
+function showNote(messages){note.textContent=messages.join(' ');note.hidden=!messages.length}
 function board(id,list){
-  var rows=(list||[]).slice().sort(function(a,b){return b.objects-a.objects}).map(function(u,i){u._rank=i+1;return u}),mx=rows.length?rows[0].objects:0;
-  OGF.table(document.getElementById(id),{rows:rows,sort:{key:'objects',dir:-1},columns:[{key:'_rank',label:'#',nosort:true},{key:'user',label:'User',render:function(u){return OGF.userLink(u.uid,u.user)}},
+  var rows=(list||[]).slice().sort(function(a,b){return b.objects-a.objects}).map(function(u,i){return Object.assign({},u,{_rank:i+1})}),mx=rows.length?rows[0].objects:0;
+  OGF.table(document.getElementById(id),{rows:rows,empty:list==null?'No rankings saved for this period':undefined,sort:{key:'objects',dir:-1},columns:[{key:'_rank',label:'#',nosort:true},{key:'user',label:'User',render:function(u){return OGF.userLink(u.uid,u.user)}},
     {key:'count',label:'Edits',num:true,render:function(u){return OGF.num(u.count)}},{key:'objects',label:'Objects',num:true,render:function(u){return OGF.bar(u.objects,mx)}}]});
   return rows;
 }
-OGF.getJSON('/stats.json').catch(function(){return OGF.getJSON('/data.json')}).then(function(d){
-  document.getElementById('updateTime').textContent='Updated '+OGF.ago(d.last_month_update);
-  var hl=d.hourly_leaderboards||[];board('tHourly',hl.length?hl[hl.length-1].leaderboard:[]);board('tDaily',d.daily_leaderboard);
-  var m=board('tMonthly',d.monthly_leaderboard);
-  document.getElementById('podium').innerHTML=m.slice(0,3).map(function(u,i){return'<div class="pod p'+(i+1)+'"><div class="r">#'+(i+1)+' this month</div><div class="n">'+OGF.userLink(u.uid,u.user)+'</div><div class="r">'+OGF.num(u.objects)+' objects · '+OGF.num(u.count)+' edits</div></div>'}).join('');
+function showMonthly(){
+  var d=viewed,month=historySelect.value,hasRolling=Array.isArray(d.rolling_monthly_leaderboard);
+  modeSelect.value=hasRolling?preference:'calendar';
+  modeSelect.disabled=!hasRolling;
+  var rolling=modeSelect.value==='rolling';
+  var period=rolling?'Rolling 30 days':month?monthName(month):'Calendar month';
+  document.getElementById('monthlyTitle').textContent=period+' leaderboard';
+  document.getElementById('distTitle').textContent=period+' distribution';
+  var m=board('tMonthly',rolling?d.rolling_monthly_leaderboard:d.monthly_leaderboard);
+  document.getElementById('podium').innerHTML=m.slice(0,3).map(function(u,i){return'<div class="pod p'+(i+1)+'"><div class="r">#'+(i+1)+'</div><div class="n">'+OGF.userLink(u.uid,u.user)+'</div><div class="r">'+OGF.num(u.objects)+' objects · '+OGF.num(u.count)+' edits</div></div>'}).join('');
   Highcharts.chart('dist',{chart:{type:'column'},xAxis:{categories:m.map(function(u){return u.user}),labels:{enabled:false},crosshair:true},yAxis:{title:{text:'Objects changed'}},legend:{enabled:false},series:[{name:'Objects',data:m.map(function(u){return u.objects})}]});
-}).catch(function(){document.getElementById('updateTime').textContent='Could not load data'});
+  var messages=[];
+  if(!hasRolling)messages.push(month?'Only calendar-month rankings are available for this month.':'The rolling leaderboard is unavailable.');
+  if(month&&d.reconstructed&&!rolling)messages.push('Rankings were reconstructed from saved changesets and may be incomplete.');
+  if(!month&&!historyAvailable)messages.push('No previous months available.');
+  showNote(messages);
+}
+var historyCharts=[];
+function drawHistory(d){
+  historyCharts.forEach(function(chart){chart.destroy()});
+  historyCharts=[];
+  document.getElementById('historyCharts').hidden=!d;
+  if(!d)return;
+  var hourly=d.hourly||[],daily=d.daily||[],trend=daily.length?daily:hourly;
+  var id=trend;
+  var hasId=id.some(function(p){return Number(p.changeset_id)>0});
+  document.getElementById('historyIDCard').hidden=!hasId;
+  if(hasId){
+    document.getElementById('historyIDTitle').textContent=d.daily_reconstructed?'Latest saved changeset ID':'Latest changeset ID';
+    historyCharts.push(OGF.changesetIdChart('historyID',id));
+  }
+  document.getElementById('historyActivityCard').hidden=!trend.length;
+  if(trend.length){
+    document.getElementById('activityTitle').textContent=d.daily_reconstructed?'Saved changesets by day':daily.length?'Daily activity volume':'Hourly activity volume';
+    historyCharts.push(Highcharts.chart('historyActivity',{chart:{type:'column',zoomType:'x'},xAxis:{type:'datetime',crosshair:true},yAxis:{title:{text:'Changesets'}},legend:{enabled:false},
+      series:[{name:'Changesets',data:trend.map(function(p){return [Date.parse(p.timestamp),p.change||0]})}]}));
+  }
+  var mappers=[['Daily (24h)',d.daily_mapper_counts||[]],['Weekly (7d)',d.weekly_mapper_counts||[]],['Monthly (30d)',d.monthly_mapper_counts||[]]];
+  var hasMappers=mappers.some(function(s){return s[1].length});
+  document.getElementById('historyMappersCard').hidden=!hasMappers;
+  if(hasMappers)historyCharts.push(Highcharts.chart('historyMappers',{chart:{type:'line',zoomType:'x'},xAxis:{type:'datetime',crosshair:true},yAxis:{title:{text:'Unique users'},min:0},tooltip:{shared:true},plotOptions:{line:{marker:{enabled:false}}},
+    series:mappers.filter(function(s){return s[1].length}).map(function(s){return {name:s[0],data:s[1].map(function(p){return [Date.parse(p.date||p.timestamp),p.count]})}})}));
+}
+function render(d,month){
+  viewed=d;
+  updateTime.textContent=month?(d.last_month_update?'Snapshot '+d.last_month_update.replace('T',' ').replace('Z',' UTC'):monthName(month)):'Updated '+OGF.ago(d.last_month_update);
+  var hl=d.hourly_leaderboards||[];
+  board('tHourly',hl.length?hl[hl.length-1].leaderboard:null);
+  board('tDaily',d.daily_leaderboard);
+  showMonthly();
+  drawHistory(month?d:null);
+}
+modeSelect.onchange=function(){
+  preference=modeSelect.value;
+  try{localStorage.setItem('ogf-monthly-leaderboard',preference)}catch(e){}
+  showMonthly();
+};
+historySelect.onchange=function(){
+  var month=historySelect.value,selected=++request;
+  if(!month){render(live,'');return}
+  modeSelect.disabled=true;
+  updateTime.textContent='Loading '+monthName(month)+'…';
+  OGF.getJSON('/monthly_history/'+encodeURIComponent(month)+'.json').then(function(d){
+    if(selected===request)render(d,month);
+  }).catch(function(){
+    if(selected!==request)return;
+    historySelect.value='';
+    render(live,'');
+    showNote(['Could not load '+monthName(month)+'. Showing current rankings.']);
+  });
+};
+Promise.all([
+  OGF.getJSON('/stats.json').catch(function(){return OGF.getJSON('/data.json')}),
+  OGF.getJSON('/monthly_history/index.json').catch(function(){return []})
+]).then(function(results){
+  live=results[0];
+  results[1].filter(function(month){return /^\d{4}-(0[1-9]|1[0-2])$/.test(month)}).forEach(function(month){
+    historySelect.add(new Option(monthName(month),month));
+  });
+  historyAvailable=historySelect.options.length>1;
+  historySelect.disabled=!historyAvailable;
+  render(live,'');
+}).catch(function(){updateTime.textContent='Could not load data'});
 </script></body></html>

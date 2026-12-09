@@ -5,7 +5,8 @@
 <script src="https://code.highcharts.com/highcharts.js"></script>
 <script src="/assets/meta.js?v=__V__"></script>
 <script src="/assets/app.js?v=__V__"></script>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script></head>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script></head>
 <body data-page="user"><div class="wrap">
 <div class="page-head"><div><h1 id="name"></h1><p class="sub" id="meta"></p></div><a class="pill" id="ogf" target="_blank" rel="noopener">OGF profile</a></div>
 <div class="stats" id="kpis"></div>
@@ -15,7 +16,7 @@
  <section class="card"><div class="card-head"><h2>Active hours (UTC)</h2></div><div id="hours" class="chart"></div></section>
  <section class="card span"><div class="card-head"><h2>Recent changesets</h2></div><div id="recent"></div></section>
  <section class="card"><div class="card-head"><h2>Top sources</h2></div><div id="sources"></div></section>
- <section class="card" id="mapCard"><div class="card-head"><h2>Where they map</h2></div><div id="map" style="height:360px;border-radius:8px;overflow:hidden"></div></section>
+ <section class="card" id="mapCard"><div class="card-head"><h2>Where they map</h2><div class="seg" id="mapSeg" role="group" aria-label="Map display"><button type="button" class="on" data-v="nodes" aria-pressed="true">Nodes</button><button type="button" data-v="heat" aria-pressed="false">Heatmap</button></div></div><div id="map" style="height:360px;border-radius:8px;overflow:hidden"></div></section>
 </div></div>
 <script>
 var D=__DATA__,DAY=864e5;
@@ -37,8 +38,19 @@ var ch=function(id){return'<a href="https://opengeofiction.net/changeset/'+encod
 OGF.table(document.getElementById('recent'),{rows:D.recent,sort:{key:'t',dir:-1},columns:[{key:'t',label:'When (UTC)',render:function(r){return OGF.esc((r.t||'').replace('T',' ').replace('Z',''))}},{key:'id',label:'Changeset',nosort:true,render:function(r){return ch(r.id)}},{key:'c',label:'Comment',render:function(r){return OGF.esc(r.c)}},{key:'e',label:'Editor'},{key:'o',label:'Objects',num:true,render:function(r){return OGF.num(r.o)}}]});
 var src=Object.keys(D.sources).map(function(s){return{s:s,n:D.sources[s]}});
 OGF.table(document.getElementById('sources'),{rows:src,sort:{key:'n',dir:-1},empty:'No sources recorded',columns:[{key:'s',label:'Source'},{key:'n',label:'Changesets',num:true}]});
-if(D.points.length){var m=L.map('map');L.tileLayer('https://tile.opengeofiction.net/ogf-carto/{z}/{x}/{y}.png',{maxZoom:19,attribution:'OGF Tiles'}).addTo(m);
+if(D.points&&D.points.length){var m=L.map('map');L.tileLayer('https://tile.opengeofiction.net/ogf-carto/{z}/{x}/{y}.png',{maxZoom:19,attribution:'OGF Tiles'}).addTo(m);
   var acc=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()||'#0d9488';
-  D.points.forEach(function(p,i){L.circleMarker(p,{radius:i===0?8:4,color:'#fff',weight:1,fillColor:i===0?'#ef4444':acc,fillOpacity:.85}).addTo(m).bindPopup(i===0?'Latest changeset':'Changeset location')});
-  var b=L.latLngBounds(D.points);m.fitBounds(b,{padding:[30,30],maxZoom:9})}else document.getElementById('mapCard').style.display='none';
+  var nodes=L.layerGroup(D.points.map(function(p,i){return L.circleMarker(p,{radius:i===0?8:4,color:'#fff',weight:1,fillColor:i===0?'#ef4444':acc,fillOpacity:.85}).bindPopup(i===0?'Latest changeset':'Changeset location')})).addTo(m);
+  var b=L.latLngBounds(D.points);m.fitBounds(b,{padding:[30,30],maxZoom:9});
+  var mapSeg=document.getElementById('mapSeg');
+  if(L.heatLayer){
+    var heat=L.heatLayer(D.points.map(function(p,i){return [p[0],p[1],D.heat_weights?D.heat_weights[i]:1]}),{radius:24,blur:18,maxZoom:9,minOpacity:.35});
+    OGF.seg(mapSeg,function(v){
+      var isHeat=v==='heat';
+      m.removeLayer(isHeat?nodes:heat);
+      m.addLayer(isHeat?heat:nodes);
+      mapSeg.querySelectorAll('button').forEach(function(button){button.setAttribute('aria-pressed',button.dataset.v===v)});
+    });
+  }else mapSeg.querySelector('[data-v="heat"]').disabled=true;
+}else document.getElementById('mapCard').hidden=true;
 </script></body></html>

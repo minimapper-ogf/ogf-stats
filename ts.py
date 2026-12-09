@@ -96,7 +96,7 @@ def main():
     # never sees a half-written file (and a failed first territory can't break the header).
     tmp_latest = LATEST_FILE + ".tmp"
     with open(tmp_latest, "w", newline="", encoding="utf-8") as lf:
-        latest = csv.DictWriter(lf, fieldnames=fieldnames, quoting=csv.QUOTE_MINIMAL)
+        latest = csv.DictWriter(lf, fieldnames=[*fieldnames, "owner"], quoting=csv.QUOTE_MINIMAL)
         latest.writeheader()
         for i, t in enumerate(territories):
             rel_id = t["rel"]
@@ -116,7 +116,8 @@ def main():
                     w.writerow(["timestamp", "nodes", "ways", "relations", "areas", "total"])
                 w.writerow([timestamp, stats["nodes"], stats["ways"], stats["relations"], stats["areas"], stats["total"]])
 
-            latest.writerow({"territory": name, "rel": rel_id, **stats, "timestamp": timestamp})
+            latest.writerow({"territory": name, "rel": rel_id, **stats, "timestamp": timestamp,
+                             "owner": t.get("owner") or ""})
             lf.flush()
             print(f"[{i+1}/{len(territories)}] Processed: {name}")
             time.sleep(2)

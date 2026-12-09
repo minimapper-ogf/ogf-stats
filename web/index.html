@@ -20,12 +20,13 @@ var S,mode='hourly',metric='objects';
 function daily(h){var m={};h.forEach(function(x){var d=x.timestamp.slice(0,10)+'T00:00:00Z';var r=m[d]=m[d]||{timestamp:d,changeset_id:0,change:0};r.change+=x.change||0;r.changeset_id=x.changeset_id});return Object.keys(m).map(function(k){return m[k]})}
 function pts(a,f){return a.map(function(d){return[Date.parse(d.timestamp||d.date),f(d)]})}
 function renderTrend(){
+  if(!S)return;
   var e=mode==='daily'?(S.daily&&S.daily.length?S.daily:daily(S.hourly||[])):(S.hourly||[]);
   Highcharts.chart('chartDiff',{chart:{type:'column',zoomType:'x'},xAxis:{type:'datetime',crosshair:true},yAxis:{title:{text:'Changesets'}},legend:{enabled:false},series:[{name:'Changesets',data:pts(e,function(d){return d.change||0})}]});
-  var id=e.map(function(d){return Number(d.changeset_id)}),mn=Math.min.apply(null,id),mx=Math.max.apply(null,id),p=(mx-mn)*0.1||10;
-  Highcharts.chart('chartID',{chart:{type:'areaspline',zoomType:'x'},xAxis:{type:'datetime',crosshair:true},yAxis:{title:{text:'ID'},min:mn-p,max:mx+p,startOnTick:false,endOnTick:false},legend:{enabled:false},plotOptions:{areaspline:{fillOpacity:.12,marker:{enabled:false}}},series:[{name:'Latest ID',data:pts(e,function(d){return Number(d.changeset_id)})}]});
+  OGF.changesetIdChart('chartID',e);
 }
 function renderBar(){
+  if(!S)return;
   var s=S.monthly_leaderboard.slice().sort(function(a,b){return b[metric]-a[metric]}).slice(0,15);
   Highcharts.chart('userBar',{chart:{type:'bar'},xAxis:{categories:s.map(function(u){return u.user})},yAxis:{title:{text:metric==='count'?'Edits':'Objects'}},legend:{enabled:false},
     plotOptions:{series:{cursor:'pointer',point:{events:{click:function(){location.href='/users/'+this.options.uid+'.html'}}}}},

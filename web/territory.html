@@ -9,7 +9,7 @@
 <div class="page-head"><div><h1>Territory Stats</h1><p class="sub">Nodes, ways and relations per claimed territory (updated daily)</p></div><span class="pill" id="updateTime">Loading…</span></div>
 <div class="dash">
  <aside class="card side">
-  <input type="text" id="q" placeholder="Search territories…">
+  <input type="text" id="q" placeholder="Search territories or owners…" aria-label="Search territories or owners">
   <div class="row"><div class="seg" id="sortSeg"><button class="on" data-v="size">Largest</button><button data-v="name">A–Z</button></div><button class="icon-btn" style="width:auto;padding:0 10px;font-size:13px" id="all">All</button><button class="icon-btn" style="width:auto;padding:0 10px;font-size:13px" id="none">None</button></div>
   <div class="list" id="list"></div>
  </aside>
@@ -23,10 +23,11 @@
 var snap=[],metric='nodes',hist={},line,sel={};
 function csv(p){return fetch(p,{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t){return Papa.parse(t,{header:true,skipEmptyLines:true}).data})}
 function file(r){return'tdata/territory/'+encodeURIComponent(r.territory.replace(/,/g,'').replace(/[\/\\]/g,'-').replace(/ /g,'_')+'_'+r.rel+'.csv')}
+function matches(r,q){return r.territory.toLowerCase().includes(q)||(r.owner||'').toLowerCase().includes(q)}
 function series(name){var h=hist[name];return h?h.map(function(r){return[Date.parse(r.timestamp),+r[metric]]}):[]}
 function drawBars(){
   var s=snap.slice().sort(function(a,b){return b[metric]-a[metric]});
-  Highcharts.chart('bars',{chart:{type:'column'},xAxis:{categories:s.map(function(r){return r.territory}),labels:{enabled:false},crosshair:true},yAxis:{title:{text:metric}},legend:{enabled:false},series:[{name:metric,data:s.map(function(r){return+r[metric]})}]});
+  Highcharts.chart('bars',{chart:{type:'column'},xAxis:{categories:s.map(function(r){return r.territory}),labels:{enabled:false},crosshair:true},yAxis:{title:{text:metric}},legend:{enabled:false},tooltip:{pointFormat:'{series.name}: <b>{point.y:,.0f}</b><br>Owner: {point.owner}'},series:[{name:metric,data:s.map(function(r){return {y:+r[metric],owner:OGF.esc(r.owner||'Unknown')}})}]});
 }
 function toggle(r,on){
   sel[r.territory]=on;
@@ -37,23 +38,32 @@ function toggle(r,on){
 function refresh(){line.redraw();var n=Object.keys(sel).filter(function(k){return sel[k]}).length;document.getElementById('hint').textContent=n?n+' selected':'Select territories on the left'}
 function drawList(){
   var by=document.querySelector('#sortSeg .on').dataset.v,q=document.getElementById('q').value.toLowerCase();
-  var s=snap.slice().sort(function(a,b){return by==='name'?a.territory.localeCompare(b.territory):b.total-a.total}).filter(function(r){return r.territory.toLowerCase().indexOf(q)>-1});
+  var s=snap.slice().sort(function(a,b){return by==='name'?a.territory.localeCompare(b.territory):b.total-a.total}).filter(function(r){return matches(r,q)});
   var l=document.getElementById('list');l.innerHTML='';
   s.forEach(function(r){var lb=document.createElement('label'),cb=document.createElement('input');cb.type='checkbox';cb.checked=!!sel[r.territory];
     cb.onchange=function(){toggle(r,cb.checked).then(refresh)};
-    var n=document.createElement('span');n.textContent=r.territory;var c=document.createElement('small');c.textContent=OGF.num(r.total);
+    var n=document.createElement('span');n.className='territory-name';n.textContent=r.territory;
+    var owner=document.createElement('small');owner.className='territory-owner';owner.textContent='Owner: '+(r.owner||'Unknown');n.appendChild(owner);
+    var c=document.createElement('small');c.textContent=OGF.num(r.total);
     lb.append(cb,n,c);l.appendChild(lb)});
 }
-function bulk(on){var q=document.getElementById('q').value.toLowerCase();var t=snap.filter(function(r){return r.territory.toLowerCase().indexOf(q)>-1}),i=0;
+function bulk(on){var q=document.getElementById('q').value.toLowerCase();var t=snap.filter(function(r){return matches(r,q)}),i=0;
   function next(){var w=[];while(w.length<6&&i<t.length)w.push(toggle(t[i++],on));if(!w.length){refresh();drawList();return}Promise.all(w).then(next)}next()}
 csv('tdata/territory-latest.csv').then(function(d){
   snap=d.map(function(r){r.total=+r.total||(+r.nodes+ +r.ways+ +r.relations);return r});
   document.getElementById('updateTime').textContent='Updated '+OGF.ago(snap[0]&&snap[0].timestamp);
   line=Highcharts.chart('line',{chart:{type:'line',zoomType:'x'},xAxis:{type:'datetime'},yAxis:{title:{text:'Count'}},legend:{enabled:false},tooltip:{shared:true,crosshairs:true},plotOptions:{series:{marker:{enabled:true,radius:2},turboThreshold:0}},series:[]});
   drawBars();
-  Promise.all(snap.slice().sort(function(a,b){return b.total-a.total}).slice(0,0).map(function(r){return toggle(r,true)})).then(function(){refresh();drawList()});
+  refresh();drawList();
+  if(snap.some(function(r){return r.owner===undefined})){
+    OGF.getJSON('tdata/territory-admin/territory_admin.json').then(function(admin){
+      var owners=new Map(admin.map(function(r){return [String(r.rel),r.owner]}));
+      snap.forEach(function(r){if(r.owner===undefined)r.owner=owners.get(String(r.rel))||''});
+      drawBars();drawList();
+    }).catch(function(){});
+  }
 }).catch(function(){document.getElementById('updateTime').textContent='Could not load data'});
-OGF.seg(document.getElementById('metricSeg'),function(v){metric=v;drawBars();line.series.slice().forEach(function(s){s.setData(series(s.options.id),false)});line.yAxis[0].setTitle({text:v});line.redraw()});
+OGF.seg(document.getElementById('metricSeg'),function(v){metric=v;if(!line)return;drawBars();line.series.slice().forEach(function(s){s.setData(series(s.options.id),false)});line.yAxis[0].setTitle({text:v});line.redraw()});
 OGF.seg(document.getElementById('sortSeg'),drawList);
 document.getElementById('q').oninput=drawList;
 document.getElementById('all').onclick=function(){bulk(true)};document.getElementById('none').onclick=function(){bulk(false)};
